@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>AR Racing Challenge - Hand Controlled</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js สำหรับ 3D -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- MediaPipe สำหรับ Hand Tracking -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #canvas-container { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 10; }
+        /* วิดีโอซ่อนไว้ แต่ใช้ดึงภาพมาประมวลผล */
+        .input_video { display: none; }
+        /* วิดีโอพื้นหลัง AR */
+        #bg-video { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 1; transform: scaleX(-1); opacity: 0.8;}
+        
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 20; pointer-events: none; }
+        
+        .glass-panel {
+            background: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(8px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 12px;
+            color: white;
+        }
+
+        #start-screen { pointer-events: auto; }
+        
+        /* เกจ Nitro */
+        #nitro-bar-container { width: 200px; height: 20px; background: rgba(255,255,255,0.2); border-radius: 10px; overflow: hidden; }
+        #nitro-bar { width: 100%; height: 100%; background: linear-gradient(90deg, #3b82f6, #8b5cf6); transition: width 0.1s; }
+        
+        #gesture-indicator { font-size: 3rem; text-shadow: 0 0 10px rgba(0,255,255,0.8); }
+
+        /* --- สไตล์ใหม่ที่เพิ่มความสวยงาม --- */
+        .neon-text { text-shadow: 0 0 10px currentColor, 0 0 20px currentColor; }
+        .bg-animated { 
+            background: linear-gradient(-45deg, #0f172a, #1e1b4b, #064e3b, #4c1d95); 
+            background-size: 400% 400%; 
+            animation: gradientBG 15s ease infinite; 
+        }
+        @keyframes gradientBG { 0% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
+        .glass-panel { border: 1px solid rgba(255, 255, 255, 0.2); box-shadow: 0 8px 32px 0 rgba(0, 0, 255, 0.2); }
+        
+        /* สไตล์สำหรับ Countdown */
+        #countdown-screen { pointer-events: none; }
+        .countdown-text { font-size: 15rem; font-weight: 900; color: #fff; text-shadow: 0 0 20px #0ff, 0 0 50px #0ff; animation: popIn 1s ease-in-out; }
+        @keyframes popIn { 0% { transform: scale(0.5); opacity: 0; } 50% { transform: scale(1.2); opacity: 1; } 100% { transform: scale(1); opacity: 0; } }
+    </style>
+</head>
+<body>
+
+    <!-- พื้นหลังกล้อง (AR) -->
+    <video id="bg-video" autoplay playsinline></video>
+    <video class="input_video" autoplay playsinline></video>
+
+    <!-- เลเยอร์ 3D -->
+    <div id="canvas-container"></div>
+
+    <!-- UI Overlay -->
+    <div id="ui-layer" class="p-4 flex flex-col justify-between">
+        
+        <!-- Top HUD -->
+        <div class="flex justify-between items-start">
+            <div class="glass-panel p-4 w-64 shadow-lg shadow-blue-500/20">
+                <div class="text-xs text-gray-400 uppercase tracking-wider mb-1">ความเร็ว</div>
+                <div class="text-4xl font-bold font-mono text-cyan-400"><span id="speed-display">0</span> <span class="text-sm text-white">KM/H</span></div>
+                
+                <div class="mt-4 text-xs text-gray-400 uppercase tracking-wider mb-1">ไนโตร (✌️ ชูสองนิ้ว)</div>
+                <div id="nitro-bar-container">
+                    <div id="nitro-bar" style="width: 100%;"></div>
+                </div>
+            </div>
+
+            <div class="glass-panel p-4 flex flex-col items-end text-right">
+                <div class="text-xs text-gray-400 uppercase tracking-wider mb-1">เลเวล (LEVEL)</div>
+                <div class="text-3xl font-bold text-pink-400" id="level-display">1</div>
+                
+                <div class="mt-2 text-xs text-gray-400 uppercase tracking-wider mb-1">รอบ (LAPS)</div>
+                <div class="text-3xl font-bold text-yellow-400" id="lap-display">1 / 3</div>
+                
+                <div class="mt-2 text-xs text-gray-400 uppercase tracking-wider mb-1">คะแนน</div>
+                <div class="text-2xl font-bold text-green-400" id="score-display">0</div>
+                
+                <div class="mt-2 text-xs text-gray-400 uppercase tracking-wider mb-1">เวลา</div>
+                <div class="text-xl font-mono text-white" id="time-display">00:00.00</div>
+            </div>
+        </div>
+
+        <!-- Gesture Feedback -->
+        <div class="flex justify-center items-center h-full">
+            <div id="gesture-indicator" class="opacity-0 transition-opacity duration-300">✋</div>
+        </div>
+
+        <!-- Bottom HUD -->
+        <div class="flex justify-center mb-4">
+            <div class="glass-panel px-6 py-2 flex gap-4 text-sm font-semibold">
+                <span>👍 เร่ง</span>
+                <span>✊ เบรก</span>
+                <span>🖐 หยุด</span>
+                <span>✌️ ไนโตร</span>
+                <span>👋 เอียงมือเลี้ยว</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Start Screen -->
+    <div id="start-screen" class="absolute inset-0 bg-animated z-50 flex flex-col items-center justify-center text-white p-8 text-center">
+        <h1 class="text-6xl font-black mb-2 text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-purple-500 drop-shadow-lg neon-text">AR Racing Challenge</h1>
+        <p class="text-2xl text-cyan-200 mb-8 font-semibold tracking-wide">เกมรถแข่ง ควบคุมด้วยพลังฝ่ามือ AI ✋</p>
+        
+        <div class="bg-black/40 backdrop-blur-md p-6 rounded-2xl text-left max-w-lg w-full mb-8 border border-white/20 shadow-2xl">
+            <h3 class="text-xl font-bold mb-4 text-yellow-400">คู่มือการขับขี่:</h3>
+            <ul class="space-y-3">
+                <li class="flex items-center gap-3"><span class="text-3xl">👍</span> <b>ยกนิ้วโป้ง:</b> เร่งความเร็ว (Accelerate)</li>
+                <li class="flex items-center gap-3"><span class="text-3xl">👋</span> <b>เอียงซ้าย/ขวา:</b> เลี้ยวรถ (Steer)</li>
+                <li class="flex items-center gap-3"><span class="text-3xl">✊</span> <b>กำหมัด:</b> เบรก (Brake/Reverse)</li>
+                <li class="flex items-center gap-3"><span class="text-3xl">🖐</span> <b>กางมือ:</b> หยุดรถกะทันหัน (Stop)</li>
+                <li class="flex items-center gap-3"><span class="text-3xl">✌️</span> <b>ชูสองนิ้ว:</b> ไนโตรบูสต์! (Nitro)</li>
+            </ul>
+        </div>
+
+        <button id="start-btn" class="bg-gradient-to-r from-green-400 to-blue-500 hover:from-green-500 hover:to-blue-600 text-white font-bold py-4 px-12 rounded-full text-2xl shadow-lg shadow-blue-500/50 transition transform hover:scale-105">
+            เริ่มเกม (เปิดกล้อง)
+        </button>
+        <p id="loading-text" class="mt-4 text-yellow-400 hidden animate-pulse">กำลังโหลดโมเดล AI กรุณารอสักครู่...</p>
+    </div>
+
+    <!-- Countdown Screen -->
+    <div id="countdown-screen" class="absolute inset-0 z-40 hidden flex-col items-center justify-center">
+        <div id="countdown-number" class="countdown-text">3</div>
+    </div>
+
+    <!-- Game Over / Level Complete Screen -->
+    <div id="game-over-screen" class="absolute inset-0 bg-black/80 z-40 hidden flex-col items-center justify-center text-white backdrop-blur-sm">
+        <h2 id="end-title" class="text-6xl font-black mb-4 text-yellow-400">FINISH!</h2>
+        <div class="text-2xl mb-8 flex flex-col items-center gap-2">
+            <p>อันดับของคุณ: <span id="final-pos" class="font-bold text-3xl text-cyan-400">1</span></p>
+            <p>คะแนนรวม: <span id="final-score" class="font-bold text-green-400">0</span></p>
+            <p>เวลา: <span id="final-time" class="font-bold">00:00</span></p>
+        </div>
+        <div class="flex gap-4">
+            <button id="next-level-btn" onclick="startNextLevel()" class="bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-white font-bold py-3 px-8 rounded-full text-xl transition shadow-lg shadow-green-500/50 hidden">
+                ลุยเลเวลต่อไป 🚀
+            </button>
+            <button onclick="location.reload()" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-8 rounded-full text-xl transition">
+                เริ่มใหม่ทั้งหมด
+            </button>
+        </div>
+    </div>
+
+<script>
+    // --- ระบบเสียง (Audio Engine) ---
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    let engineOsc, engineGain, bgmGain;
+    
+    const sfx = {
+        init: function() {
+            // เสียงเครื่องยนต์
+            engineOsc = audioCtx.createOscillator();
+            engineOsc.type = 'sawtooth';
+            engineGain = audioCtx.createGain();
+            engineGain.gain.value = 0; // เริ่มต้นเงียบ
+            engineOsc.connect(engineGain);
+            engineGain.connect(audioCtx.destination);
+            engineOsc.start();
+            this.startBGM();
+        },
+        startBGM: function() {
+            // เพลงประกอบ Synthwave (Arpeggio loop)
+            bgmGain = audioCtx.createGain();
+            bgmGain.gain.value = 0.03;
+            bgmGain.connect(audioCtx.destination);
+            
+            let time = audioCtx.currentTime;
+            const notes = [130.81, 196.00, 155.56, 196.00, 130.81, 233.08, 196.00, 155.56]; 
+            for (let i = 0; i < 2000; i++) { // วนลูปโน้ตเพลง
+                let osc = audioCtx.createOscillator();
+                osc.type = 'square';
+                osc.frequency.value = notes[i % notes.length];
+                
+                let noteGain = audioCtx.createGain();
+                noteGain.gain.setValueAtTime(1, time + i * 0.2);
+                noteGain.gain.exponentialRampToValueAtTime(0.01, time + i * 0.2 + 0.15);
+                
+                osc.connect(noteGain);
+                noteGain.connect(bgmGain);
+                osc.start(time + i * 0.2);
+                osc.stop(time + i * 0.2 + 0.15);
+            }
+        },
+        updateEngine: function(speed) {
+            if(!engineOsc) return;
+            // ปรับความถี่เสียงตามความเร็วรถ
+            const baseFreq = 80;
+            engineOsc.frequency.setValueAtTime(baseFreq + Math.abs(speed * 120), audioCtx.currentTime);
+            engineGain.gain.setValueAtTime(Math.min(0.05 + Math.abs(speed)*0.03, 0.2), audioCtx.currentTime);
+        },
+        playCoin: function() {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(800, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(1200, audioCtx.currentTime + 0.1);
+            gain.gain.setValueAtTime(0.4, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.5);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.5);
+        },
+        playNitro: function() {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(300, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(900, audioCtx.currentTime + 0.2);
+            gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.8);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.8);
+        },
+        playBrake: function() {
+            // เสียงยางเสียดสี (Skid/Brake)
+            const bufferSize = audioCtx.sampleRate * 0.3;
+            const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+            
+            const noise = audioCtx.createBufferSource();
+            noise.buffer = buffer;
+            
+            const filter = audioCtx.createBiquadFilter();
+            filter.type = 'highpass';
+            filter.frequency.setValueAtTime(1500, audioCtx.currentTime);
+            
+            const gain = audioCtx.createGain();
+            gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+            
+            noise.connect(filter);
+            filter.connect(gain);
+            gain.connect(audioCtx.destination);
+            noise.start();
+        },
+        playCountdown: function(isGo) {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(isGo ? 880 : 440, audioCtx.currentTime);
+            gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.5);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.5);
+        }
+    };
+
+    // --- ตัวแปรหลักของเกม ---
+    let scene, camera, renderer;
+    let playerCar, aiCars = [];
+    let trackPath = [];
+    let coins = [];
+    let smokeParticles = []; // เพิ่มอาร์เรย์เก็บเอฟเฟกต์ควัน
+    
+    // สถานะเกม
+    let gameState = {
+        isPlaying: false,
+        isCountingDown: false,
+        level: 1,         // เพิ่มระดับเลเวลเริ่มต้น
+        maxLevel: 5,      // เลเวลสูงสุดที่มีในเกม
+        lap: 1,
+        maxLaps: 3,
+        score: 0,
+        startTime: 0,
+        nitro: 100,
+        maxNitro: 100
+    };
+
+    // สถานะรถผู้เล่น
+    let carState = {
+        speed: 0,
+        maxSpeed: 1.5,
+        nitroSpeed: 2.5,
+        acceleration: 0.02,
+        braking: 0.05,
+        friction: 0.01,
+        rotationSpeed: 0.04,
+        isNitro: false,
+        gesture: 'NONE',
+        steerAngle: 0
+    };
+
+    // --- DOM Elements ---
+    const startScreen = document.getElementById('start-screen');
+    const startBtn = document.getElementById('start-btn');
+    const loadingText = document.getElementById('loading-text');
+    const bgVideo = document.getElementById('bg-video');
+    const speedDisplay = document.getElementById('speed-display');
+    const nitroBar = document.getElementById('nitro-bar');
+    const lapDisplay = document.getElementById('lap-display');
+    const scoreDisplay = document.getElementById('score-display');
+    const timeDisplay = document.getElementById('time-display');
+    const gestureIndicator = document.getElementById('gesture-indicator');
+
+    // ==========================================
+    // 1. การตั้งค่า Three.js (กราฟิก 3D)
+    // ==========================================
+    function init3D() {
+        scene = new THREE.Scene();
+        // เพิ่มหมอกให้ฉากดูมีมิติ
+        scene.fog = new THREE.FogExp2(0x0f172a, 0.012);
+        
+        camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        // วางกล้องให้เหมือนมองจากด้านหลังรถเฉียงลงมาเล็กน้อย (AR View)
+        camera.position.set(0, 5, 12); 
+        
+        renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true }); // alpha: true เพื่อให้เห็นวิดีโอข้างหลัง
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true; // เปิดระบบเงาตกกระทบ
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        // แสงสว่าง
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
+        scene.add(ambientLight);
+        
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(10, 30, 10);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.width = 1024;
+        dirLight.shadow.mapSize.height = 1024;
+        dirLight.shadow.camera.near = 0.5;
+        dirLight.shadow.camera.far = 100;
+        dirLight.shadow.camera.left = -50;
+        dirLight.shadow.camera.right = 50;
+        dirLight.shadow.camera.top = 50;
+        dirLight.shadow.camera.bottom = -50;
+        scene.add(dirLight);
+
+        // ตารางพื้น Cyberpunk Grid
+        const gridHelper = new THREE.GridHelper(300, 60, 0x00ffff, 0xff00ff);
+        gridHelper.position.y = 0.01;
+        gridHelper.material.transparent = true;
+        gridHelper.material.opacity = 0.2;
+        scene.add(gridHelper);
+
+        // พื้นสำหรับรับเงาแบบโปร่งใส
+        const floorGeo = new THREE.PlaneGeometry(300, 300);
+        const floorMat = new THREE.ShadowMaterial({ opacity: 0.5 });
+        const floor = new THREE.Mesh(floorGeo, floorMat);
+        floor.rotation.x = -Math.PI / 2;
+        floor.receiveShadow = true;
+        scene.add(floor);
+
+        createTrack();
+        createPlayerCar();
+        createAICars(3);
+        spawnCoins(15);
+
+        window.addEventListener('resize', onWindowResize, false);
+        animate3D();
+    }
+
+    function createPlayerCar() {
+        const carGroup = new THREE.Group();
+        
+        // ตัวถังรถ (ปรับให้วัสดุเงางามแบบโลหะ)
+        const bodyGeom = new THREE.BoxGeometry(2, 0.5, 4);
+        const bodyMat = new THREE.MeshStandardMaterial({ color: 0x00d8ff, metalness: 0.8, roughness: 0.2 });
+        const body = new THREE.Mesh(bodyGeom, bodyMat);
+        body.position.y = 0.5;
+        body.castShadow = true; // ให้รถมีเงา
+        carGroup.add(body);
+
+        // หลังคา
+        const topGeom = new THREE.BoxGeometry(1.4, 0.5, 2);
+        const topMat = new THREE.MeshStandardMaterial({ color: 0x000000, metalness: 0.9, roughness: 0.1 });
+        const top = new THREE.Mesh(topGeom, topMat);
+        top.position.y = 1;
+        top.position.z = -0.5;
+        top.castShadow = true;
+        carGroup.add(top);
+
+        // เพิ่มสปอยเลอร์หลัง (Spoiler) เพื่อความเท่
+        const spoilerStand = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.3, 0.1), bodyMat);
+        spoilerStand.position.set(0, 0.9, 1.6);
+        carGroup.add(spoilerStand);
+        const spoilerWing = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.1, 0.6), topMat);
+        spoilerWing.position.set(0, 1.1, 1.7);
+        spoilerWing.castShadow = true;
+        carGroup.add(spoilerWing);
+
+        // เพิ่มกระจกหน้ารถ
+        const windowMat = new THREE.MeshStandardMaterial({ color: 0x111111, metalness: 1.0, roughness: 0.0 });
+        const frontWindow = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.6), windowMat);
+        frontWindow.rotation.x = -Math.PI / 4.5; // เอียงรับกับหลังคา
+        frontWindow.position.set(0, 0.85, -1.55);
+        carGroup.add(frontWindow);
+
+        // เพิ่มล้อรถ 4 ล้อ
+        const wheelGeom = new THREE.CylinderGeometry(0.4, 0.4, 0.3, 16);
+        const wheelMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.9 });
+        const wheelPositions = [[-1.1, 0.4, 1.3], [1.1, 0.4, 1.3], [-1.1, 0.4, -1.3], [1.1, 0.4, -1.3]];
+        wheelPositions.forEach(pos => {
+            const wheel = new THREE.Mesh(wheelGeom, wheelMat);
+            wheel.rotation.z = Math.PI / 2;
+            wheel.position.set(pos[0], pos[1], pos[2]);
+            wheel.castShadow = true;
+            carGroup.add(wheel);
+        });
+
+        // ไฟเบรก/ไนโตร (ด้านหลัง)
+        const exhaustGeom = new THREE.BoxGeometry(1.8, 0.2, 0.2);
+        const exhaustMat = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+        const exhaust = new THREE.Mesh(exhaustGeom, exhaustMat);
+        exhaust.position.set(0, 0.3, 2);
+        exhaust.name = "exhaust";
+        carGroup.add(exhaust);
+
+        // ไฟหน้ารถ
+        const headlightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        const hl1 = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.15, 0.1), headlightMat);
+        hl1.position.set(-0.6, 0.5, -2.01);
+        carGroup.add(hl1);
+        const hl2 = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.15, 0.1), headlightMat);
+        hl2.position.set(0.6, 0.5, -2.01);
+        carGroup.add(hl2);
+
+        // ไฟนีออนใต้ท้องรถ
+        const underglow = new THREE.PointLight(0x00d8ff, 0.5, 6);
+        underglow.position.set(0, 0.1, 0);
+        underglow.name = "underglow";
+        carGroup.add(underglow);
+
+        carGroup.position.set(0, 0, 0);
+        scene.add(carGroup);
+        playerCar = carGroup;
+    }
+
+    function createAICars(count) {
+        const colors = [0xff0055, 0x00ffaa, 0xaa00ff, 0xffff00];
+        const wheelGeom = new THREE.CylinderGeometry(0.4, 0.4, 0.3, 16);
+        const wheelMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.9 });
+
+        for(let i=0; i<count; i++) {
+            const ai = new THREE.Group();
+            // ตัวถัง AI
+            const body = new THREE.Mesh(
+                new THREE.BoxGeometry(2, 0.5, 4), 
+                new THREE.MeshStandardMaterial({color: colors[i%colors.length], metalness: 0.6, roughness: 0.3})
+            );
+            body.position.y = 0.5;
+            body.castShadow = true;
+            ai.add(body);
+            
+            // ล้อ AI
+            const wheelPositions = [[-1.1, 0.4, 1.3], [1.1, 0.4, 1.3], [-1.1, 0.4, -1.3], [1.1, 0.4, -1.3]];
+            wheelPositions.forEach(pos => {
+                const wheel = new THREE.Mesh(wheelGeom, wheelMat);
+                wheel.rotation.z = Math.PI / 2;
+                wheel.position.set(pos[0], pos[1], pos[2]);
+                wheel.castShadow = true;
+                ai.add(wheel);
+            });
+            
+            // เพิ่มสปอยเลอร์หลังให้ AI
+            const spoilerStand = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.3, 0.1), new THREE.MeshStandardMaterial({color: colors[i%colors.length]}));
+            spoilerStand.position.set(0, 0.9, 1.6);
+            ai.add(spoilerStand);
+            const spoilerWing = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.1, 0.6), new THREE.MeshStandardMaterial({ color: 0x000000, metalness: 0.9 }));
+            spoilerWing.position.set(0, 1.1, 1.7);
+            ai.add(spoilerWing);
+
+            // สุ่มตำแหน่งเริ่มต้นบนสนาม
+            let startPoint = trackPath[Math.floor(Math.random() * (trackPath.length/4))];
+            ai.position.copy(startPoint);
+            ai.position.x += (Math.random() - 0.5) * 10; // กระจายตัว
+            
+            ai.userData = { currentWaypoint: 0, speed: 0.8 + Math.random()*0.4 };
+            scene.add(ai);
+            aiCars.push(ai);
+        }
+    }
+
+    function createTrack() {
+        // สร้างสนามเป็นวงรีขนาดใหญ่
+        const trackRadiusX = 100;
+        const trackRadiusZ = 150;
+        const segments = 60;
+        
+        for (let i = 0; i <= segments; i++) {
+            const theta = (i / segments) * Math.PI * 2;
+            const x = Math.cos(theta) * trackRadiusX;
+            const z = Math.sin(theta) * trackRadiusZ;
+            trackPath.push(new THREE.Vector3(x, 0, z));
+        }
+
+        // สร้างพื้นผิวถนนจริงๆ (Road Surface)
+        const curve = new THREE.CatmullRomCurve3(trackPath, true); // true = สร้างลูปปิด
+        const roadGeom = new THREE.TubeGeometry(curve, 100, 5, 8, true); // รัศมีถนน 5
+        const roadMat = new THREE.MeshStandardMaterial({ color: 0x1a1a24, roughness: 0.9, metalness: 0.1 });
+        const roadMesh = new THREE.Mesh(roadGeom, roadMat);
+        roadMesh.scale.y = 0.05; // บีบแกน Y ให้แบนราบเป็นถนน
+        roadMesh.position.y = 0.02; // ยกลอยจากพื้นตารางเล็กน้อย
+        roadMesh.receiveShadow = true;
+        scene.add(roadMesh);
+
+        // วาดเส้นขอบสนามเพื่อให้เห็นใน AR (เปลี่ยนเป็นแบบเรืองแสง)
+        const material = new THREE.LineBasicMaterial({ color: 0x00ffff, linewidth: 3 });
+        const geometry = new THREE.BufferGeometry().setFromPoints(trackPath);
+        const line = new THREE.LineLoop(geometry, material);
+        scene.add(line);
+
+        // เพิ่มเส้นขอบด้านในและนอกสีชมพูนีออน
+        const innerTrack = [], outerTrack = [];
+        for (let i = 0; i <= segments; i++) {
+            const theta = (i / segments) * Math.PI * 2;
+            innerTrack.push(new THREE.Vector3(Math.cos(theta) * (trackRadiusX - 4), 0, Math.sin(theta) * (trackRadiusZ - 4)));
+            outerTrack.push(new THREE.Vector3(Math.cos(theta) * (trackRadiusX + 4), 0, Math.sin(theta) * (trackRadiusZ + 4)));
+        }
+        scene.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(innerTrack), new THREE.LineBasicMaterial({ color: 0xff00ff })));
+        scene.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(outerTrack), new THREE.LineBasicMaterial({ color: 0xff00ff })));
+
+        // วางกรวยสิ่งกีดขวางรอบๆ ขอบ
+        for (let i = 0; i < segments; i+=2) {
+            const pt = trackPath[i];
+            const coneGeom = new THREE.ConeGeometry(0.5, 1, 8);
+            const coneMat = new THREE.MeshPhongMaterial({color: 0xffaa00});
+            
+            // ขอบใน
+            let inner = new THREE.Mesh(coneGeom, coneMat);
+            inner.position.set(pt.x * 0.9, 0.5, pt.z * 0.9);
+            scene.add(inner);
+            
+            // ขอบนอก
+            let outer = new THREE.Mesh(coneGeom, coneMat);
+            outer.position.set(pt.x * 1.1, 0.5, pt.z * 1.1);
+            scene.add(outer);
+        }
+    }
+
+    function spawnCoins(amount) {
+        const coinGeom = new THREE.CylinderGeometry(0.5, 0.5, 0.1, 16);
+        const coinMat = new THREE.MeshPhongMaterial({ color: 0xffd700, specular: 0xffffff });
+        
+        for(let i=0; i<amount; i++) {
+            const coin = new THREE.Mesh(coinGeom, coinMat);
+            coin.rotation.x = Math.PI / 2;
+            
+            // สุ่มให้อยู่บนเส้นทาง
+            let idx = Math.floor(Math.random() * trackPath.length);
+            let pt = trackPath[idx];
+            coin.position.set(
+                pt.x + (Math.random() - 0.5) * 15,
+                0.5,
+                pt.z + (Math.random() - 0.5) * 15
+            );
+            
+            scene.add(coin);
+            coins.push(coin);
+        }
+    }
+
+    function onWindowResize() {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    // ==========================================
+    // 2. ระบบ AI Hand Tracking (MediaPipe)
+    // ==========================================
+    const videoElement = document.getElementsByClassName('input_video')[0];
+
+    function initAI() {
+        const hands = new Hands({
+            locateFile: (file) => {
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+            }
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        hands.onResults(onResults);
+
+        const cameraAPI = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+
+        // เปิดกล้องพื้นหลัง (AR View) ด้วย
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+            .then(stream => {
+                bgVideo.srcObject = stream;
+            }).catch(err => console.error("Error accessing AR camera", err));
+
+        cameraAPI.start().then(() => {
+            startScreen.style.display = 'none';
+            init3D();
+            startCountdown(); // เปลี่ยนไปใช้ระบบนับถอยหลังก่อนเริ่มเกม
+        });
+    }
+
+    function startCountdown() {
+        gameState.isCountingDown = true;
+        const countdownScreen = document.getElementById('countdown-screen');
+        const countdownNumber = document.getElementById('countdown-number');
+        countdownScreen.classList.remove('hidden');
+        countdownScreen.classList.add('flex');
+        
+        let count = 3;
+        countdownNumber.innerText = count;
+        sfx.playCountdown(false);
+
+        const interval = setInterval(() => {
+            count--;
+            if(count > 0) {
+                // รีเซ็ต animation ด้วยการ Reflow
+                countdownNumber.style.animation = 'none';
+                countdownNumber.offsetHeight; 
+                countdownNumber.style.animation = null; 
+                
+                countdownNumber.innerText = count;
+                sfx.playCountdown(false);
+            } else if (count === 0) {
+                countdownNumber.style.animation = 'none';
+                countdownNumber.offsetHeight; 
+                countdownNumber.style.animation = null; 
+
+                countdownNumber.innerText = 'GO!';
+                countdownNumber.style.color = '#0f0';
+                countdownNumber.style.textShadow = '0 0 20px #0f0, 0 0 50px #0f0';
+                sfx.playCountdown(true);
+            } else {
+                clearInterval(interval);
+                countdownScreen.classList.remove('flex');
+                countdownScreen.classList.add('hidden');
+                
+                gameState.isCountingDown = false;
+                gameState.isPlaying = true;
+                gameState.startTime = Date.now();
+            }
+        }, 1000);
+    }
+
+    // ประมวลผลท่าทางมือ
+    function onResults(results) {
+        if (!gameState.isPlaying && !gameState.isCountingDown) return;
+
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const landmarks = results.multiHandLandmarks[0];
+            analyzeGesture(landmarks);
+        } else {
+            carState.gesture = 'NONE';
+            carState.steerAngle = 0;
+            showGesture('❌ ไม่พบมือ');
+        }
+    }
+
+    function analyzeGesture(landmarks) {
+        // อ้างอิงจุด Landmark ของ MediaPipe:
+        // 0=ข้อมือ, 4=ปลายนิ้วโป้ง, 8=ปลายนิ้วชี้, 12=ปลายนิ้วกลาง, 16=ปลายนิ้วนาง, 20=ปลายนิ้วก้อย
+        
+        // ตรวจจับนิ้วที่เหยียดตรง (ตรวจสอบจากค่า y, ยิ่งน้อยยิ่งอยู่สูงบนภาพ)
+        const isThumbUp = landmarks[4].y < landmarks[3].y && landmarks[4].y < landmarks[5].y;
+        const isIndexUp = landmarks[8].y < landmarks[6].y;
+        const isMiddleUp = landmarks[12].y < landmarks[10].y;
+        const isRingUp = landmarks[16].y < landmarks[14].y;
+        const isPinkyUp = landmarks[20].y < landmarks[18].y;
+
+        // การเลี้ยว: ดูจากความเอียงของฝ่ามือ (เทียบจุดโคนนิ้วก้อย 17 กับโคนนิ้วชี้ 5)
+        const dx = landmarks[17].x - landmarks[5].x;
+        // x ในภาพ: ซ้ายคือน้อย ขวาคือมาก (ระวังเรื่องภาพกลับด้าน mirror)
+        if (dx > 0.05) {
+            carState.steerAngle = -1; // เลี้ยวซ้าย
+        } else if (dx < -0.05) {
+            carState.steerAngle = 1;  // เลี้ยวขวา
+        } else {
+            carState.steerAngle = 0;
+        }
+
+        // วิเคราะห์ท่าทาง
+        if (isThumbUp && !isIndexUp && !isMiddleUp && !isRingUp && !isPinkyUp) {
+            carState.gesture = 'THUMBS_UP';
+            showGesture('👍 เร่งเครื่อง');
+        } 
+        else if (!isThumbUp && !isIndexUp && !isMiddleUp && !isRingUp && !isPinkyUp) {
+            carState.gesture = 'FIST';
+            showGesture('✊ เบรก');
+        }
+        else if (isIndexUp && isMiddleUp && !isRingUp && !isPinkyUp) {
+            carState.gesture = 'PEACE';
+            showGesture('✌️ ไนโตร!');
+        }
+        else if (isThumbUp && isIndexUp && isMiddleUp && isRingUp && isPinkyUp) {
+            carState.gesture = 'OPEN_HAND';
+            showGesture('🖐 หยุด');
+        }
+        else {
+            carState.gesture = 'STEER_ONLY';
+            if(carState.steerAngle < 0) showGesture('👈 เลี้ยวซ้าย');
+            else if(carState.steerAngle > 0) showGesture('👉 เลี้ยวขวา');
+            else showGesture('✋ ว่าง');
+        }
+    }
+
+    function showGesture(text) {
+        gestureIndicator.innerText = text;
+        gestureIndicator.style.opacity = 1;
+        // สีเปลี่ยนตามท่า
+        if(text.includes('ไนโตร')) gestureIndicator.style.color = '#a855f7';
+        else if(text.includes('เบรก') || text.includes('หยุด')) gestureIndicator.style.color = '#ef4444';
+        else if(text.includes('เร่ง')) gestureIndicator.style.color = '#22c55e';
+        else gestureIndicator.style.color = '#06b6d4';
+    }
+
+    // ==========================================
+    // 3. Game Logic & Physics
+    // ==========================================
+    function animate3D() {
+        requestAnimationFrame(animate3D);
+        if(!gameState.isPlaying && !gameState.isCountingDown) return;
+
+        if(gameState.isPlaying) {
+            updatePlayerPhysics();
+            updateAI();
+            checkCollisions();
+            updateSmoke(); // อัปเดตการแสดงผลควันรถ
+        }
+        
+        updateCameraFollow();
+        if(gameState.isPlaying) updateUI();
+
+        renderer.render(scene, camera);
+    }
+
+    function updatePlayerPhysics() {
+        // ประมวลผลจากคำสั่งมือ
+        const prevNitroState = carState.isNitro;
+        const prevSpeed = carState.speed;
+        carState.isNitro = false;
+
+        switch(carState.gesture) {
+            case 'THUMBS_UP':
+                carState.speed += carState.acceleration;
+                emitSmoke(playerCar, 0x888888); // ควันท่อไอเสียปกติ (สีเทา)
+                break;
+            case 'FIST':
+                carState.speed -= carState.braking;
+                // หากเบรกกะทันหันขณะวิ่งเร็ว ให้มีเสียงล้อลากและควันยาง
+                if(prevSpeed > 0.5 && carState.speed < prevSpeed) {
+                    if(Math.random() > 0.7) sfx.playBrake(); 
+                    emitSmoke(playerCar, 0xdddddd, true); // ปล่อยควันยางล้อ (สีขาวทึบและกระจายตัว)
+                }
+                break;
+            case 'PEACE':
+                if (gameState.nitro > 0) {
+                    carState.speed += carState.acceleration * 3;
+                    carState.isNitro = true;
+                    gameState.nitro -= 1; // ลดเกจ
+                    if(!prevNitroState) sfx.playNitro(); // เล่นเสียงเวลาเริ่มใช้ไนโตร
+                    emitSmoke(playerCar, 0x00ffff); // ปล่อยควันไนโตร (สีฟ้า)
+                } else {
+                    carState.speed += carState.acceleration; // ไนโตรหมด เร่งปกติ
+                    emitSmoke(playerCar, 0x888888);
+                }
+                break;
+            case 'OPEN_HAND':
+                carState.speed *= 0.8; // หยุดอย่างรวดเร็ว
+                if(prevSpeed > 0.5) emitSmoke(playerCar, 0xdddddd, true); // พ่นควันเบรกถ้ากำลังวิ่งอยู่
+                break;
+        }
+
+        // แรงเสียดทาน
+        if (carState.speed > 0) carState.speed -= carState.friction;
+        if (carState.speed < 0) carState.speed += carState.friction;
+        
+        // จำกัดความเร็ว
+        const limitSpeed = carState.isNitro ? carState.nitroSpeed : carState.maxSpeed;
+        if (carState.speed > limitSpeed) carState.speed = limitSpeed;
+        if (carState.speed < -0.5) carState.speed = -0.5; // ถอยหลัง
+        if (Math.abs(carState.speed) < 0.01) carState.speed = 0;
+
+        // การเลี้ยว (เลี้ยวได้เมื่อรถวิ่งอยู่)
+        if (Math.abs(carState.speed) > 0.1) {
+            playerCar.rotation.y += carState.steerAngle * carState.rotationSpeed * (carState.speed > 0 ? -1 : 1);
+        }
+
+        // เอฟเฟกต์ไฟเบรก/ไนโตร และไฟใต้ท้องรถ
+        const exhaust = playerCar.children.find(c => c.name === "exhaust");
+        const underglow = playerCar.children.find(c => c.name === "underglow");
+        if(exhaust && underglow) {
+            if(carState.isNitro) {
+                exhaust.material.color.setHex(0x00ffff); // ไนโตรสีฟ้า
+                underglow.color.setHex(0x00ffff);
+                underglow.intensity = 2; // สว่างวาบเมื่อใช้ไนโตร
+            } else if(carState.gesture === 'FIST') {
+                exhaust.material.color.setHex(0xff0000); // เบรกสีแดง
+                underglow.color.setHex(0xff0000);
+                underglow.intensity = 1.5;
+            } else {
+                exhaust.material.color.setHex(0x330000); // ปกติ
+                underglow.color.setHex(0x00d8ff); // สีฟ้าปกติ
+                underglow.intensity = 0.5;
+            }
+        }
+
+        // เคลื่อนที่ตามมุม
+        playerCar.position.x -= Math.sin(playerCar.rotation.y) * carState.speed;
+        playerCar.position.z -= Math.cos(playerCar.rotation.y) * carState.speed;
+
+        // ฟื้นฟูไนโตรช้าๆ
+        if(!carState.isNitro && gameState.nitro < gameState.maxNitro) {
+            gameState.nitro += 0.2;
+        }
+        
+        // เช็ครอบ (อย่างง่าย: เทียบพิกัดข้ามเส้น start z ≃ 150)
+        if (playerCar.position.z > 145 && playerCar.position.z < 155 && playerCar.position.x > -20 && playerCar.position.x < 20) {
+            if(carState.speed > 0 && playerCar.userData.passedHalfway) {
+                gameState.lap++;
+                playerCar.userData.passedHalfway = false;
+                addScore(100);
+                sfx.playCoin(); // เล่นเสียงผ่านรอบด้วย
+                if(gameState.lap > gameState.maxLaps) {
+                    handleRaceFinish(); // เปลี่ยนไปเรียกฟังก์ชันจัดการจบด่าน
+                }
+            }
+        }
+        if (playerCar.position.z < -100) playerCar.userData.passedHalfway = true; // ต้องวิ่งไปอีกฝั่งก่อนนับรอบใหม่
+
+        // อัปเดตความถี่เสียงเครื่องยนต์ตามความเร็วรถ
+        sfx.updateEngine(carState.speed);
+    }
+
+    function updateCameraFollow() {
+        // กล้องตามหลังรถแนว AR (ให้รู้สึกว่ารถอยู่บนพื้นหน้ากล้อง)
+        const offset = new THREE.Vector3(0, 7, 15); // สูง 7, ถอย 15
+        const rotatedOffset = offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), playerCar.rotation.y);
+        
+        // Smooth camera
+        camera.position.lerp(playerCar.position.clone().add(rotatedOffset), 0.1);
+        camera.lookAt(playerCar.position);
+    }
+
+    function updateAI() {
+        aiCars.forEach(ai => {
+            let targetPoint = trackPath[ai.userData.currentWaypoint];
+            
+            // หมุนรถหันไปหาเป้าหมาย
+            let dir = new THREE.Vector3().subVectors(targetPoint, ai.position);
+            let angle = Math.atan2(dir.x, dir.z);
+            
+            // Smooth rotation
+            ai.rotation.y = angle + Math.PI;
+
+            // เคลื่อนที่ไปข้างหน้า
+            ai.position.x += Math.sin(angle) * ai.userData.speed;
+            ai.position.z += Math.cos(angle) * ai.userData.speed;
+
+            // ตรวจสอบว่าถึง waypoint หรือยัง
+            if (ai.position.distanceTo(targetPoint) < 10) {
+                ai.userData.currentWaypoint = (ai.userData.currentWaypoint + 1) % trackPath.length;
+            }
+        });
+    }
+
+    function checkCollisions() {
+        // ชนเหรียญ
+        for (let i = coins.length - 1; i >= 0; i--) {
+            let coin = coins[i];
+            coin.rotation.z += 0.05; // อนิเมชันหมุนเหรียญ
+            
+            if (playerCar.position.distanceTo(coin.position) < 3) {
+                scene.remove(coin);
+                coins.splice(i, 1);
+                addScore(20);
+                sfx.playCoin(); // เล่นเสียงเมื่อเก็บเหรียญ
+                // Effect กระพริบเกจ
+                scoreDisplay.classList.add('text-yellow-200', 'scale-150');
+                setTimeout(()=> scoreDisplay.classList.remove('text-yellow-200', 'scale-150'), 200);
+            }
+        }
+    }
+
+    // --- ระบบ Particle ควันรถ ---
+    function emitSmoke(car, colorHex, isSkid = false) {
+        if(Math.random() > 0.5) return; // สร้างควันแค่ 50% ของเฟรมเพื่อไม่ให้กินสเปคเกินไป
+        
+        const geom = new THREE.SphereGeometry(isSkid ? 0.4 : 0.2, 6, 6);
+        const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.6 });
+        const particle = new THREE.Mesh(geom, mat);
+        
+        // กำหนดจุดเกิด (ถ้าเป็น skid ให้เกิดที่ล้อหลัง, ถ้าปกติให้เกิดที่ท่อไอเสียตรงกลาง)
+        const offset = isSkid ? new THREE.Vector3((Math.random()-0.5)*2.5, 0.1, 1.5) : new THREE.Vector3(0, 0.3, 2);
+        const spawnPos = offset.applyMatrix4(car.matrixWorld);
+        particle.position.copy(spawnPos);
+        
+        // ความเร็วของควันลอยขึ้นและกระจายออก
+        particle.userData = {
+            life: 1.0,
+            velocity: new THREE.Vector3((Math.random()-0.5)*0.1, Math.random()*0.05 + 0.02, Math.random()*0.1).applyAxisAngle(new THREE.Vector3(0,1,0), car.rotation.y)
+        };
+        
+        scene.add(particle);
+        smokeParticles.push(particle);
+    }
+
+    function updateSmoke() {
+        for(let i = smokeParticles.length - 1; i >= 0; i--) {
+            let p = smokeParticles[i];
+            p.userData.life -= 0.03; // ลดอายุควัน
+            p.position.add(p.userData.velocity); // ลอยตามเวกเตอร์
+            p.scale.addScalar(0.04); // ขนาดควันใหญ่ขึ้นเรื่อยๆ
+            p.material.opacity = p.userData.life * 0.6; // จางลงเรื่อยๆ
+            
+            if(p.userData.life <= 0) {
+                scene.remove(p);
+                smokeParticles.splice(i, 1);
+            }
+        }
+    }
+
+    function updateUI() {
+        // ความเร็วแปลงให้ดูเยอะๆ
+        speedDisplay.innerText = Math.abs(Math.floor(carState.speed * 120));
+        
+        // อัปเดตเลเวลที่หน้าจอ
+        const levelDisplay = document.getElementById('level-display');
+        if(levelDisplay) levelDisplay.innerText = gameState.level;
+
+        // ไนโตร
+        nitroBar.style.width = `${gameState.nitro}%`;
+        if (carState.isNitro) nitroBar.classList.add('bg-red-500');
+        else nitroBar.classList.remove('bg-red-500');
+
+        // รอบ
+        lapDisplay.innerText = `${Math.min(gameState.lap, gameState.maxLaps)} / ${gameState.maxLaps}`;
+
+        // เวลา
+        let elapsed = Date.now() - gameState.startTime;
+        let m = Math.floor(elapsed / 60000).toString().padStart(2, '0');
+        let s = Math.floor((elapsed % 60000) / 1000).toString().padStart(2, '0');
+        let ms = Math.floor((elapsed % 1000) / 10).toString().padStart(2, '0');
+        timeDisplay.innerText = `${m}:${s}.${ms}`;
+    }
+
+    function handleRaceFinish() {
+        gameState.isPlaying = false;
+        if(engineGain) engineGain.gain.setValueAtTime(0, audioCtx.currentTime); // ปิดเสียงเครื่อง
+        if(bgmGain) bgmGain.gain.setValueAtTime(0.01, audioCtx.currentTime); // หรี่เสียงเพลงพื้นหลัง
+        
+        const screen = document.getElementById('game-over-screen');
+        screen.classList.remove('hidden');
+        screen.classList.add('flex');
+        
+        document.getElementById('final-score').innerText = gameState.score;
+        document.getElementById('final-time').innerText = timeDisplay.innerText;
+        
+        // คำนวณอันดับแบบจำลอง
+        let rank = 1;
+        aiCars.forEach(ai => {
+            if(ai.userData.currentWaypoint > 50) rank++;
+        });
+        document.getElementById('final-pos').innerText = rank;
+
+        // จัดการปุ่ม "เลเวลต่อไป"
+        const nextBtn = document.getElementById('next-level-btn');
+        const title = document.getElementById('end-title');
+
+        if (gameState.level < gameState.maxLevel) {
+            title.innerText = "LEVEL CLEARED!";
+            title.classList.remove('text-yellow-400');
+            title.classList.add('text-green-400');
+            nextBtn.classList.remove('hidden'); // แสดงปุ่มไปเลเวลถัดไป
+        } else {
+            title.innerText = "CHAMPION!";
+            title.classList.remove('text-yellow-400');
+            title.classList.add('text-yellow-300');
+            nextBtn.classList.add('hidden'); // จบเกมจริงๆ (เลเวลตัน) ซ่อนปุ่ม
+        }
+    }
+
+    function startNextLevel() {
+        gameState.level++;
+        // --- เพิ่มความท้าทายในเลเวลถัดไป ---
+        gameState.maxLaps += 1; // จำนวนรอบเพิ่มขึ้น 1 รอบ
+        carState.maxSpeed += 0.2; // อัปเกรดความเร็วสูงสุดรถเรา
+        carState.nitroSpeed += 0.2;
+        
+        // รีเซ็ตสถานะหน้าจอ
+        document.getElementById('game-over-screen').classList.add('hidden');
+        document.getElementById('game-over-screen').classList.remove('flex');
+        
+        // รีเซ็ตค่าการแข่ง
+        gameState.lap = 1;
+        gameState.nitro = gameState.maxNitro;
+
+        // จัดตำแหน่งรถและไอเทมใหม่
+        resetRaceEntities();
+
+        // เร่งเสียงดนตรีกลับมาแล้วเริ่มนับถอยหลังใหม่
+        if(bgmGain) bgmGain.gain.linearRampToValueAtTime(0.03, audioCtx.currentTime + 1); 
+        startCountdown();
+    }
+
+    function resetRaceEntities() {
+        // รีเซ็ตผู้เล่นกลับจุดสตาร์ท
+        playerCar.position.set(0, 0, 0);
+        playerCar.rotation.set(0, 0, 0);
+        carState.speed = 0;
+        playerCar.userData.passedHalfway = false;
+
+        // รีเซ็ต AI ให้อยู่กระจายกัน และวิ่งเร็วขึ้น
+        aiCars.forEach((ai) => {
+            let idx = Math.floor(Math.random() * (trackPath.length / 4));
+            let startPoint = trackPath[idx];
+            ai.position.copy(startPoint);
+            ai.position.x += (Math.random() - 0.5) * 15;
+            ai.rotation.set(0, 0, 0); 
+            ai.userData.currentWaypoint = idx;
+            // AI ยิ่งเลเวลสูง ยิ่งความเร็วตั้งต้นสูง
+            ai.userData.speed = 0.8 + (gameState.level * 0.15) + Math.random() * 0.4;
+        });
+
+        // ล้างเหรียญเก่าและสุ่มใหม่ (เลเวลยิ่งสูง เหรียญยิ่งเยอะ)
+        coins.forEach(c => scene.remove(c));
+        coins = [];
+        spawnCoins(15 + (gameState.level * 5)); 
+    }
+
+    function addScore(pts) {
+        gameState.score += pts;
+        scoreDisplay.innerText = gameState.score;
+    }
+
+    // เริ่มต้นเกมเมื่อคลิกปุ่ม
+    startBtn.addEventListener('click', () => {
+        // เริ่มระบบเสียงเมื่อผู้ใช้เริ่มการโต้ตอบกับหน้าจอ
+        if(audioCtx.state === 'suspended') audioCtx.resume();
+        sfx.init();
+
+        startBtn.style.display = 'none';
+        loadingText.style.display = 'block';
+        // โหลด AI
+        initAI();
+    });
+
+</script>
+</body>
+</html>
